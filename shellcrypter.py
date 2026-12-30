@@ -534,6 +534,7 @@ def emit_python_module(result: PayloadResult) -> str:
             suffix = "  # 16 bytes per line" if i == 0 else ""
             declaration.append(f'    b"{literal}"{suffix}')
         declaration.append(")")
+        declaration.append("")
         declaration.append(f"{name}_LEN = {len(data)}")
         declarations.append("\n".join(declaration))
     if result.prologue:
