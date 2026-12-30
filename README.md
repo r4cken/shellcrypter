@@ -144,6 +144,8 @@ payload becomes a `const char* const sc_uuid[]` table. Example (aes256, uuid):
    Obfuscation: uuid
    Key halves recombine as key_text + (key_text ^ key_rdata). Do not edit by hand. */
 
+#define SC_SHELLCODE_LEN 317
+
 #define SC_UUID_COUNT 45
 
 const char* const sc_uuid[SC_UUID_COUNT] = {
@@ -161,7 +163,8 @@ const unsigned char key_text[] __attribute__((section(".text"))) = { … };
 
 Python module with byte arrays (`SC_KEY`/`SC_PAYLOAD` for xor,
 `KEY_TEXT`/`KEY_RDATA`/`SC_IV`/`SC_PAYLOAD` for aes256), 16 bytes per line, plus
-`*_LEN` constants and `SC_PROLOGUE_LEN` when a prologue was prepended.
+`*_LEN` constants and `SC_PROLOGUE_LEN`/`SC_SHELLCODE_LEN` metadata — one blank
+line between declarations, with `SC_SHELLCODE_LEN` last.
 
 ### Raw (`raw`)
 
