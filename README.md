@@ -53,16 +53,41 @@ python3 shellcrypter.py -i shellcode.bin -o payload.py -m python --algorithm aes
 python3 shellcrypter.py -i shellcode.bin -o enc.bin    -m raw    --algorithm xor
 ```
 
-Argument order: `-i`, `-p`, `-o`, `-m`, `--algorithm`, `--obfuscate`.
-
 | Argument | Description |
 |---|---|
 | `-i`, `--input` | Input file containing raw shellcode |
-| `-p`, `--prologue` | Prologue file: `.S` text is assembled, binary is used as-is |
+| `-p`, `--prologue` | Optional prologue: `.bin` binary file or `.S` assembly language source file. Prepended to shellcode |
 | `-o`, `--output` | Output file |
 | `-m`, `--mode` | Output mode: `c`, `python` or `raw` |
-| `--algorithm` | `xor` (default) or `aes256` |
-| `--obfuscate` | Ciphertext obfuscation (`uuid`); only valid with `--mode c` |
+| `--algorithm` | **Required** — `xor` (repeating-key) or `aes256` (aes-256-cbc); keys are generated per build |
+| `--obfuscate` | Ciphertext obfuscation; default none; only valid with `--mode c`. Available: `uuid` (16-byte blocks) |
+
+Full `--help` output:
+
+```text
+$ python3 shellcrypter.py --help
+usage: shellcrypter.py [-h] -i FILE [-p FILE] -o FILE -m {c,python,raw}
+                       --algorithm {xor,aes256} [--obfuscate ENCODING]
+
+Encrypts a shellcode file (optionally behind an assembled .S prologue) with
+repeating-key XOR or AES-256-CBC, optionally packing the ciphertext as UUID
+strings (C mode only), and writes the result as a C header, a Python module or
+raw bytes.
+
+options:
+  -h, --help            show this help message and exit
+  -i, --input FILE      Input file path containing raw shellcode
+  -p, --prologue FILE   Optional prologue: .bin binary file or .S assembly
+                        language source file. Prepended to shellcode.
+  -o, --output FILE     Output file path to store the encrypted shellcode
+  -m, --mode {c,python,raw}
+                        Output mode (c header, python module or raw bytes)
+  --algorithm {xor,aes256}
+                        Encryption algorithm: xor (repeating-key) or aes256
+                        (aes-256-cbc); keys are generated per build
+  --obfuscate ENCODING  Ciphertext obfuscation (default: none; only valid with
+                        --mode c). Available: uuid (16-byte blocks)
+```
 
 Key policy: keys are ALWAYS generated internally per build (`generate_key(32)`
 for both algorithms; the IV is per-build too) — both in the CLI and the API;
@@ -77,18 +102,17 @@ Exit codes: `0` success, `1` library error (`ValueError`, message on stderr),
 
 - **`xor`** — repeating-key XOR across the whole payload. Obfuscation-grade
   only, **not cryptographically secure**. Per-build random 32-byte key
-  (generated internally; never accepted as input).
+  (generated internally).
 - **`aes256`** — AES-256-CBC (raw, no padding), per-build random 32-byte
   key and 16-byte IV. The key is emitted split into two halves
   (`key_text` + `key_rdata`, recombined as `key_text + (key_text ^ key_rdata)`).
 
 ## Obfuscation
 
-`uuid` (C mode only): the ciphertext is packed as uppercase UUID strings
-(devkit byte order, matching `UuidFromStringA`), one per 16-byte block,
-emitted as the `sc_uuid[]` array plus `SC_UUID_COUNT`. The ciphertext is
-never padded at pack time: the plaintext was already pre-aligned to
-`L = lcm(16, encoding block)` by the executable tail, so it is always a
+`uuid` (C mode only): the ciphertext is packed as uppercase UUID strings,
+one per 16-byte block, emitted as the `sc_uuid[]` array plus `SC_UUID_COUNT`.
+The ciphertext is never padded at pack time: the plaintext is already pre-aligned to
+`L = lcm(16, encoding block)` (least common multiple) by the executable tail, so it is always a
 16-byte multiple. `SC_PAYLOAD_LEN` records the exact ciphertext length for
 xor. Future encodings: ipv4, ipv6, mac (uuid block size stays 16).
 
@@ -100,7 +124,7 @@ xor. Future encodings: ipv4, ipv6, mac (uuid block size stays 16).
   binary stub and is used as-is, otherwise the file is treated as `.S` text
   and assembled in a temporary directory (`as` + `objcopy -O binary`; no
   artifact outside the temp dir)
-- `None` — no prologue (a `str` is rejected)
+- `None` — no prologue
 
 An empty prologue result is an error. The prologue bytes are prepended to the
 shellcode before encryption; `SC_PROLOGUE_LEN` records their length.
@@ -162,9 +186,3 @@ metadata:
 For aes256 the metadata key is the FULL 32-byte key (not the halves); xor has
 no IV section.
 
-## Changes from xorcrypter
-
-The 4 KiB chunked streaming writer was removed: payloads are KB-scale and the
-combined-blob pipeline (prologue + shellcode) is encrypted in one in-memory
-buffer. The key stream semantics are unchanged (repeating key across the
-whole payload).

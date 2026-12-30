@@ -757,8 +757,8 @@ def setup_argparse() -> argparse.Namespace:
         type=Path,
         default=None,
         metavar="FILE",
-        help="Optional prologue: .S assembly text is assembled, a binary file "
-             "is used as-is; prepended before encryption",
+        help="Optional prologue: .bin binary file or .S assembly language "
+             "source file. Prepended to shellcode.",
     )
 
     parser.add_argument(
@@ -775,15 +775,15 @@ def setup_argparse() -> argparse.Namespace:
         "--mode",
         choices=list(MODES),
         required=True,
-        metavar="MODE",
         help="Output mode (c header, python module or raw bytes)",
     )
 
     parser.add_argument(
         "--algorithm",
         choices=list(ALGORITHMS),
-        default="xor",
-        help="Encryption algorithm (default xor; keys are generated per build)",
+        required=True,
+        help="Encryption algorithm: xor (repeating-key) or aes256 "
+             "(aes-256-cbc); keys are generated per build",
     )
 
     parser.add_argument(
@@ -791,7 +791,10 @@ def setup_argparse() -> argparse.Namespace:
         choices=list(OBFUSCATIONS),
         default=None,
         metavar="ENCODING",
-        help="Ciphertext obfuscation (default none; only valid with --mode c)",
+        help="Ciphertext obfuscation (default: none; only valid with "
+             "--mode c). Available: "
+             + ", ".join(f"{name} ({size}-byte blocks)"
+                         for name, size in OBFUSCATIONS.items()),
     )
 
     args = parser.parse_args()
