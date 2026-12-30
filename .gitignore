@@ -7,3 +7,6 @@ __pycache__/
 *.py
 !shellcrypter.py
 !test_shellcrypter.py
+
+# local-only design notes (never publish)
+DESIGN.md
