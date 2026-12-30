@@ -31,7 +31,7 @@ result = shellcrypter.emit_payload(
     mode="c",                        # "c" | "python" | "raw"
     out_path=Path("payload_data.h"),
     algorithm="aes256",              # "xor" | "aes256" (always explicit)
-    prologue=Path("sc_prologue.S"),  # None | .S source str | .S text / .bin Path
+    prologue=Path("sc_prologue.S"),  # None | .S text / .bin Path
     obfuscate="uuid",                # C mode only; None for the other modes
 )
 print(result.prologue_len, result.uuid_count)
@@ -45,28 +45,27 @@ a failed check leaves the destination untouched.
 ## CLI
 
 ```bash
-python3 shellcrypter.py -i shellcode.bin -o payload.h  -m c      --algorithm aes256 --obfuscate uuid --prologue stub.S
+python3 shellcrypter.py -i shellcode.bin -o payload.h  -m c      --algorithm aes256 --obfuscate uuid -p stub.S
 python3 shellcrypter.py -i shellcode.bin -o payload.py -m python --algorithm aes256
-python3 shellcrypter.py -i shellcode.bin -o enc.bin    -m raw    --algorithm xor -k sup3rSecret
-python3 shellcrypter.py -i shellcode.bin -o enc.bin    -m raw    --algorithm xor --key-hex 0xDE AD BE EF
+python3 shellcrypter.py -i shellcode.bin -o enc.bin    -m raw    --algorithm xor
 ```
+
+Argument order: `-i`, `-p`, `-o`, `-m`, `--algorithm`, `--obfuscate`.
 
 | Argument | Description |
 |---|---|
 | `-i`, `--input` | Input file containing raw shellcode |
+| `-p`, `--prologue` | Prologue file: `.S` text is assembled, binary is used as-is |
 | `-o`, `--output` | Output file |
 | `-m`, `--mode` | Output mode: `c`, `python` or `raw` |
 | `--algorithm` | `xor` (default) or `aes256` |
-| `-k`, `--key` | XOR key as a UTF-8 string (xor only) |
-| `-x`, `--key-hex` | XOR key as hexadecimal bytes (xor only) |
 | `--obfuscate` | Ciphertext obfuscation (`uuid`); only valid with `--mode c` |
-| `--prologue` | Prologue file: `.S` text is assembled, binary is used as-is |
 
-Key policy: `xor` requires `-k`/`--key-hex`. `aes256` mints a per-build key
-and IV; keys are never passed on argv. With `--mode raw` (no key material in
-the output) the `key_text` / `key_rdata` / `sc_iv` hex values are printed to
-stderr — the only copy of the key. With `--mode c`/`python` the key ships
-inside the output.
+Key policy: keys are always generated per build (`generate_key(32)` for both
+algorithms; the IV is per-build too). The CLI carries no key flags, and keys
+are never passed on argv. With `--mode raw` the key material rides in the
+plaintext `.meta` sidecar next to the ciphertext (see Raw below); with
+`--mode c`/`python` the key ships inside the output.
 
 Exit codes: `0` success, `1` library error (`ValueError`, message on stderr),
 `2` command-line usage error.
@@ -74,28 +73,30 @@ Exit codes: `0` success, `1` library error (`ValueError`, message on stderr),
 ## Algorithms
 
 - **`xor`** — repeating-key XOR across the whole payload. Obfuscation-grade
-  only, **not cryptographically secure**.
+  only, **not cryptographically secure**. Per-build random 32-byte key
+  (API `key=` still accepted for reproducible builds/tests; must be non-empty).
 - **`aes256`** — AES-256-CBC with PKCS#7 padding, per-build random 32-byte
   key and 16-byte IV. The key is emitted split into two halves
   (`key_text` + `key_rdata`, recombined as `key_text + (key_text ^ key_rdata)`).
 
 ## Obfuscation
 
-`uuid` (C mode only): the ciphertext is zero-padded to a 16-byte multiple and
-each block is packed as an uppercase UUID string (devkit byte order, matching
-`UuidFromStringA`), emitted as the `sc_uuid[]` array plus `SC_UUID_COUNT`.
-`SC_PAYLOAD_LEN` records the exact pre-padding length for xor. Future
-encodings: ipv4, ipv6, mac.
+`uuid` (C mode only): the ciphertext is NOP-padded (`0x90`, not zeros — zero
+bytes would be the destructive `add [rax], al` if ever executed) to a 16-byte
+multiple and each block is packed as an uppercase UUID string (devkit byte
+order, matching `UuidFromStringA`), emitted as the `sc_uuid[]` array plus
+`SC_UUID_COUNT`. Padding is emission-only; `SC_PAYLOAD_LEN` records the exact
+pre-padding length for xor. Future encodings: ipv4, ipv6, mac.
 
 ## Prologue handling
 
 `--prologue` / `prologue=` accepts:
 
-- a `str` — x86-64 `.S` assembly source, assembled in a temporary directory
-  (`as` + `objcopy -O binary`; no artifact outside the temp dir)
 - a `Path` — content decides: a NUL byte or invalid UTF-8 means an assembled
   binary stub and is used as-is, otherwise the file is treated as `.S` text
-- `None` — no prologue
+  and assembled in a temporary directory (`as` + `objcopy -O binary`; no
+  artifact outside the temp dir)
+- `None` — no prologue (a `str` is rejected)
 
 An empty prologue result is an error. The prologue bytes are prepended to the
 shellcode before encryption; `SC_PROLOGUE_LEN` records their length.
@@ -136,8 +137,26 @@ Python module with byte arrays (`KEY`/`PAYLOAD` for xor,
 
 ### Raw (`raw`)
 
-The ciphertext bytes exactly — nothing else. Keys, IV and prologue length do
-not ride in a `.bin`.
+The ciphertext bytes exactly in `out_path`; a plaintext sidecar
+`out_path.meta` (e.g. `enc.bin` → `enc.bin.meta`) carries the key/algorithm
+metadata:
+
+```
+# Generated by shellcrypter.
+# Build timestamp: 2026-12-30 12:00:00 UTC
+# Input: messagebox.bin sha256=853fe6bd…
+# Algorithm: aes-256-cbc
+# Encryption key:
+# C: const char* key = "\x..\x..";
+# Python: bytearray(b"\x..")
+# Encryption IV:
+# C: const char* iv = "\x..";
+# Python: bytearray(b"\x..")
+# SC_PROLOGUE_LEN: 196        # only when a prologue was prepended
+```
+
+For aes256 the metadata key is the FULL 32-byte key (not the halves); xor has
+no IV section.
 
 ## Changes from xorcrypter
 
