@@ -142,7 +142,8 @@ payload becomes a `const char* const sc_uuid[]` table. Example (aes256, uuid):
    Input: messagebox.bin sha256=853fe6bd…
    Algorithm: aes-256-cbc
    Obfuscation: uuid
-   Key halves recombine as key_text + (key_text ^ key_rdata). Do not edit by hand. */
+   Key halves recombine as key_text + (key_text ^ key_rdata).
+   Do not edit by hand. */
 
 #define SC_SHELLCODE_LEN 317
 
