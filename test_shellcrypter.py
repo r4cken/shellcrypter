@@ -50,7 +50,7 @@ def _normalize_header(text: str) -> str:
 
 # 1. xor, each mode: build -> emit -> recover
 def case_xor_modes():
-    sc_bytes = secrets.token_bytes(700)  # not 16-aligned — fine without uuid obfuscation
+    sc_bytes = secrets.token_bytes(700)  # tail pads it to 16 alignment
     tmp = _tmpdir()
     try:
         inp = _write(tmp, "sc.bin", sc_bytes)
@@ -58,9 +58,15 @@ def case_xor_modes():
         result = sc.emit_payload(inp, "raw", tmp / "out.bin", "xor")
         assert (tmp / "out.bin").read_bytes() == result.ciphertext
         assert result.ciphertext == sc.xor_encrypt(result.plaintext, result.key)
-        assert result.plaintext == sc_bytes  # no prologue
+        assert result.plaintext[:700] == sc_bytes  # no prologue
+        assert result.shellcode_len == 700
+        assert len(result.plaintext) % 16 == 0
+        tail = result.plaintext[700:]
+        assert tail.endswith(b"\xc3")
+        assert set(tail[:-1]) <= {0x90}
         assert len(result.key) == 32
         meta = (tmp / "out.bin.meta").read_text()
+        assert "# SC_SHELLCODE_LEN: 700" in meta
         assert "# Algorithm: xor (repeating-key)" in meta
         key_lit = "".join(f"\\x{b:02x}" for b in result.key)
         assert f'# C: const char* key = "{key_lit}";' in meta
@@ -102,6 +108,8 @@ def case_aes_uuid_c():
         assert re.search(r"#define KEY_TEXT_LEN 16\b", text)
         assert re.search(r"#define KEY_RDATA_LEN 16\b", text)
         assert re.search(r"#define SC_IV_LEN 16\b", text)
+        assert "#define SC_SHELLCODE_LEN 600" in text
+        assert result.shellcode_len == 600
         assert "#define SC_PROLOGUE_LEN" in text
         assert "Algorithm: aes-256-cbc" in text
         assert "Obfuscation: uuid" in text
@@ -124,6 +132,7 @@ def case_aes_python_raw():
         ns = _exec_python_module(tmp / "out.py")
         assert ns["SC_PAYLOAD"] == result.ciphertext
         assert ns["SC_PAYLOAD_LEN"] == len(result.ciphertext)
+        assert ns["SC_SHELLCODE_LEN"] == 600
         assert ns["KEY_TEXT"] + bytes(
             a ^ b for a, b in zip(ns["KEY_TEXT"], ns["KEY_RDATA"])) == result.key
         assert ns["SC_IV"] == result.iv
@@ -135,6 +144,7 @@ def case_aes_python_raw():
         assert len(result_raw.ciphertext) % 16 == 0
         assert "SC_PROLOGUE_LEN" not in (tmp / "out.py").read_text()
         meta = (tmp / "out.bin.meta").read_text()
+        assert "# SC_SHELLCODE_LEN: 600" in meta
         assert "# Algorithm: aes-256-cbc" in meta
         key_lit = "".join(f"\\x{b:02x}" for b in result_raw.key)
         iv_lit = "".join(f"\\x{b:02x}" for b in result_raw.iv)
@@ -146,31 +156,28 @@ def case_aes_python_raw():
         shutil.rmtree(tmp)
 
 
-# 4. xor + uuid: no-padding invariant, unpack + decrypt roundtrip
+# 4. xor + uuid: auto-aligned tail, unpack + decrypt roundtrip
 def case_xor_uuid():
-    sc_bytes = secrets.token_bytes(704)  # 16-multiple: uuid obfuscation requires it
+    sc_bytes = secrets.token_bytes(713)  # not 16-multiple — tail aligns it now
     tmp = _tmpdir()
     try:
         inp = _write(tmp, "sc.bin", sc_bytes)
         result = sc.build_payload(inp, "xor", obfuscate="uuid")
-        assert len(result.ciphertext) == 704
-        assert result.uuid_count == 704 // 16 == len(result.uuids)
+        assert result.uuid_count == 45 == len(result.uuids)
+        assert len(result.ciphertext) == 720
+        assert result.shellcode_len == 713
+        assert result.plaintext[:713] == sc_bytes
+        tail = result.plaintext[713:]
+        assert tail.endswith(b"\xc3")
+        assert set(tail[:-1]) <= {0x90}
 
         header = sc.emit_c_header(result)
         sc._verify_header(header, result)
-        assert "#define SC_PAYLOAD_LEN 704" in header
+        assert "#define SC_PAYLOAD_LEN 720" in header
+        assert "#define SC_SHELLCODE_LEN 713" in header
 
         blob = b"".join(sc._unpack_uuid(u) for u in result.uuids)
         assert blob == result.ciphertext == sc.xor_encrypt(result.plaintext, result.key)
-        assert result.plaintext == sc_bytes
-
-        # non-multiple xor ciphertext must NOT be padded — raises instead
-        short = _write(tmp, "short.bin", secrets.token_bytes(713))
-        try:
-            sc.build_payload(short, "xor", obfuscate="uuid")
-            raise AssertionError("ValueError not raised for non-multiple xor ciphertext")
-        except ValueError as exc:
-            assert "16-byte" in str(exc)
 
         # key always generated: 32-byte per-build key, roundtrips
         gen = sc.build_payload(inp, "xor")

@@ -4,7 +4,10 @@ Importable Python module and CLI that encrypts shellcode payloads and emits
 them as a C header, a Python module, or raw bytes. An optional x86-64
 assembly prologue can be prepended to the payload before encryption.
 
-Pipeline: `shellcode.bin [+] prologue → encrypt → obfuscate (C only) → emit`
+Pipeline: `shellcode.bin [+] prologue + executable tail → encrypt → obfuscate (C only) → emit`
+The plaintext is `prologue + shellcode + executable tail` (NOP sled + `ret`),
+padded to `L = lcm(16, encoding block)` **before** encryption — no PKCS#7
+anywhere; the tail IS the padding and is safe to execute.
 
 ## Requirements
 
@@ -75,7 +78,7 @@ Exit codes: `0` success, `1` library error (`ValueError`, message on stderr),
 - **`xor`** — repeating-key XOR across the whole payload. Obfuscation-grade
   only, **not cryptographically secure**. Per-build random 32-byte key
   (generated internally; never accepted as input).
-- **`aes256`** — AES-256-CBC with PKCS#7 padding, per-build random 32-byte
+- **`aes256`** — AES-256-CBC (raw, no padding), per-build random 32-byte
   key and 16-byte IV. The key is emitted split into two halves
   (`key_text` + `key_rdata`, recombined as `key_text + (key_text ^ key_rdata)`).
 
@@ -84,11 +87,10 @@ Exit codes: `0` success, `1` library error (`ValueError`, message on stderr),
 `uuid` (C mode only): the ciphertext is packed as uppercase UUID strings
 (devkit byte order, matching `UuidFromStringA`), one per 16-byte block,
 emitted as the `sc_uuid[]` array plus `SC_UUID_COUNT`. The ciphertext is
-never padded: it must already be a 16-byte multiple — aes256 ciphertext
-always is (PKCS#7); a xor payload that is not 16-aligned is rejected with an
-error rather than padded, since padding bytes would live inside the executed
-blob. `SC_PAYLOAD_LEN` records the exact ciphertext length for xor. Future
-encodings: ipv4, ipv6, mac.
+never padded at pack time: the plaintext was already pre-aligned to
+`L = lcm(16, encoding block)` by the executable tail, so it is always a
+16-byte multiple. `SC_PAYLOAD_LEN` records the exact ciphertext length for
+xor. Future encodings: ipv4, ipv6, mac (uuid block size stays 16).
 
 ## Prologue handling
 
