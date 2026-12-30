@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Assert-based self-checks for shellcrypter. Run: python3 test_shellcrypter.py"""
-import math
 import re
 import secrets
 import shutil
@@ -51,7 +50,7 @@ def _normalize_header(text: str) -> str:
 
 # 1. xor, each mode: build -> emit -> recover
 def case_xor_modes():
-    sc_bytes = secrets.token_bytes(700)  # not a 16-multiple -> zero-pad path in c/uuid
+    sc_bytes = secrets.token_bytes(700)  # not 16-aligned — fine without uuid obfuscation
     tmp = _tmpdir()
     try:
         inp = _write(tmp, "sc.bin", sc_bytes)
@@ -147,26 +146,31 @@ def case_aes_python_raw():
         shutil.rmtree(tmp)
 
 
-# 4. xor + uuid: zero-pad math, unpack + decrypt roundtrip
+# 4. xor + uuid: no-padding invariant, unpack + decrypt roundtrip
 def case_xor_uuid():
-    sc_bytes = secrets.token_bytes(713)  # 713 % 16 == 9 -> pads to 720
+    sc_bytes = secrets.token_bytes(704)  # 16-multiple: uuid obfuscation requires it
     tmp = _tmpdir()
     try:
         inp = _write(tmp, "sc.bin", sc_bytes)
         result = sc.build_payload(inp, "xor", obfuscate="uuid")
-        assert len(result.ciphertext) == 713
-        assert result.uuid_count == math.ceil(713 / 16) == len(result.uuids)
+        assert len(result.ciphertext) == 704
+        assert result.uuid_count == 704 // 16 == len(result.uuids)
 
         header = sc.emit_c_header(result)
         sc._verify_header(header, result)
-        assert "#define SC_PAYLOAD_LEN 713" in header
+        assert "#define SC_PAYLOAD_LEN 704" in header
 
         blob = b"".join(sc._unpack_uuid(u) for u in result.uuids)
-        assert len(blob) == 720
-        padlen = 720 - 713
-        assert blob[713:] == b"\x90" * padlen  # NOP padding, not zeros
-        plain = sc.xor_encrypt(blob, result.key)
-        assert plain[:713] == result.plaintext == sc_bytes
+        assert blob == result.ciphertext == sc.xor_encrypt(result.plaintext, result.key)
+        assert result.plaintext == sc_bytes
+
+        # non-multiple xor ciphertext must NOT be padded — raises instead
+        short = _write(tmp, "short.bin", secrets.token_bytes(713))
+        try:
+            sc.build_payload(short, "xor", obfuscate="uuid")
+            raise AssertionError("ValueError not raised for non-multiple xor ciphertext")
+        except ValueError as exc:
+            assert "16-byte" in str(exc)
 
         # key always generated: 32-byte per-build key, roundtrips
         gen = sc.build_payload(inp, "xor")

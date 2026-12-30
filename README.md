@@ -81,12 +81,14 @@ Exit codes: `0` success, `1` library error (`ValueError`, message on stderr),
 
 ## Obfuscation
 
-`uuid` (C mode only): the ciphertext is NOP-padded (`0x90`, not zeros — zero
-bytes would be the destructive `add [rax], al` if ever executed) to a 16-byte
-multiple and each block is packed as an uppercase UUID string (devkit byte
-order, matching `UuidFromStringA`), emitted as the `sc_uuid[]` array plus
-`SC_UUID_COUNT`. Padding is emission-only; `SC_PAYLOAD_LEN` records the exact
-pre-padding length for xor. Future encodings: ipv4, ipv6, mac.
+`uuid` (C mode only): the ciphertext is packed as uppercase UUID strings
+(devkit byte order, matching `UuidFromStringA`), one per 16-byte block,
+emitted as the `sc_uuid[]` array plus `SC_UUID_COUNT`. The ciphertext is
+never padded: it must already be a 16-byte multiple — aes256 ciphertext
+always is (PKCS#7); a xor payload that is not 16-aligned is rejected with an
+error rather than padded, since padding bytes would live inside the executed
+blob. `SC_PAYLOAD_LEN` records the exact ciphertext length for xor. Future
+encodings: ipv4, ipv6, mac.
 
 ## Prologue handling
 

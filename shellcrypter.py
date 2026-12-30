@@ -204,19 +204,24 @@ def _unpack_uuid(uuid: str) -> bytes:
 
 
 def pack_uuid_blocks(ciphertext: bytes) -> tuple[list[str], int]:
-    """NOP-pads ciphertext to a 16-byte multiple and packs it as UUID strings.
+    """Packs 16-byte ciphertext blocks as UUID strings — no padding.
 
-    The padding uses 0x90 (NOP) — not zeros, which would be the destructive
-    `add [rax], al` if ever executed. Padding is emission-only: callers keep
-    the exact ciphertext and its length alongside the UUID list.
+    The ciphertext must already be a 16-byte multiple: aes256 ciphertext
+    always is (PKCS#7); a shorter xor payload raises instead of being padded,
+    because padding bytes would live inside the executed blob.
 
     Returns:
-        (uuids, uuid_count) with uuid_count == ceil(len(ciphertext) / 16).
+        (uuids, uuid_count) with uuid_count == len(ciphertext) // 16.
+
+    Raises:
+        ValueError: If the ciphertext is not a 16-byte multiple.
     """
-    padded = ciphertext
-    if len(padded) % 16:
-        padded += b"\x90" * (16 - len(padded) % 16)
-    uuids = [_pack_uuid(padded[j:j + 16]) for j in range(0, len(padded), 16)]
+    if len(ciphertext) % 16:
+        raise ValueError(
+            "uuid obfuscation needs a 16-byte-multiple ciphertext "
+            f"(got {len(ciphertext)} bytes; aes256 ciphertext always "
+            "qualifies, or use a 16-aligned xor payload)")
+    uuids = [_pack_uuid(ciphertext[j:j + 16]) for j in range(0, len(ciphertext), 16)]
     return uuids, len(uuids)
 
 
