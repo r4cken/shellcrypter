@@ -12,14 +12,8 @@ import shellcrypter as sc
 AS_BIN = "x86_64-w64-mingw32ucrt-as"
 
 PROLOGUE_S = """.intel_syntax noprefix
-.text
-.globl sc_prologue_start
-sc_prologue_start:
-    nop
-    nop
-    ret
-sentinel:
-    .word 0x90909090
+nop
+mov eax, 0x41414141
 .globl sc_prologue_end
 sc_prologue_end:
 """
@@ -46,44 +40,44 @@ def _strip_timestamp(text: str) -> str:
 
 
 def _normalize_header(text: str) -> str:
-    """Strips the timestamp and the per-build IV/ciphertext arrays so two builds
-    of the same inputs (fresh IV each call) compare equal."""
+    """Strips the timestamp and the per-build key/IV/ciphertext arrays so two
+    builds of the same inputs (fresh key/IV each call) compare equal."""
     text = _strip_timestamp(text)
-    text = re.sub(r"(?:const )?unsigned char sc_iv\[\][^;]*;", "sc_iv;", text, flags=re.S)
-    text = re.sub(r"(?:const )?unsigned char sc_payload\[\][^;]*;", "sc_payload;", text, flags=re.S)
+    for name in ("sc_iv", "sc_payload", "key_text", "key_rdata", "sc_key"):
+        text = re.sub(rf"(?:const )?unsigned char {name}\[\][^;]*;", f"{name};",
+                      text, flags=re.S)
     return text
 
 
 # 1. xor, each mode: build -> emit -> recover
 def case_xor_modes():
     sc_bytes = secrets.token_bytes(700)  # not a 16-multiple -> zero-pad path in c/uuid
-    key = b"sup3rSecret"
     tmp = _tmpdir()
     try:
         inp = _write(tmp, "sc.bin", sc_bytes)
 
-        result = sc.emit_payload(inp, "raw", tmp / "out.bin", "xor", key=key)
+        result = sc.emit_payload(inp, "raw", tmp / "out.bin", "xor")
         assert (tmp / "out.bin").read_bytes() == result.ciphertext
-        assert result.ciphertext == sc.xor_encrypt(result.plaintext, key)
+        assert result.ciphertext == sc.xor_encrypt(result.plaintext, result.key)
         assert result.plaintext == sc_bytes  # no prologue
-        assert result.sc_key == key
+        assert len(result.key) == 32
         meta = (tmp / "out.bin.meta").read_text()
         assert "# Algorithm: xor (repeating-key)" in meta
-        key_lit = "".join(f"\\x{b:02x}" for b in key)
+        key_lit = "".join(f"\\x{b:02x}" for b in result.key)
         assert f'# C: const char* key = "{key_lit}";' in meta
         assert f'# Python: bytearray(b"{key_lit}")' in meta
         assert "# Encryption IV:" not in meta  # xor has no IV
 
-        result = sc.emit_payload(inp, "python", tmp / "out.py", "xor", key=key)
+        result = sc.emit_payload(inp, "python", tmp / "out.py", "xor")
         ns = _exec_python_module(tmp / "out.py")
-        assert ns["PAYLOAD"] == result.ciphertext
-        assert ns["KEY"] == key
-        assert ns["PAYLOAD_LEN"] == len(result.ciphertext)
-        assert ns["KEY_LEN"] == len(key)
+        assert ns["SC_PAYLOAD"] == result.ciphertext
+        assert ns["SC_KEY"] == result.key
+        assert ns["SC_PAYLOAD_LEN"] == len(result.ciphertext)
+        assert ns["SC_KEY_LEN"] == len(result.key)
 
-        result = sc.emit_payload(inp, "c", tmp / "out.h", "xor", key=key)
+        result = sc.emit_payload(inp, "c", tmp / "out.h", "xor")
         text = (tmp / "out.h").read_text()
-        sc.verify_header(text, result)  # regex-decrypt inside verify must equal original
+        sc._verify_header(text, result)  # regex-decrypt inside verify must equal original
         assert "Algorithm: xor (repeating-key)" in text
         assert "Obfuscation: none" in text
         assert "#define SC_PROLOGUE_LEN" not in text  # no prologue -> no define
@@ -104,7 +98,7 @@ def case_aes_uuid_c():
         result = sc.emit_payload(inp, "c", tmp / "payload.h", "aes256",
                                  prologue=stub_s, obfuscate="uuid")
         text = (tmp / "payload.h").read_text()
-        sc.verify_header(text, result)
+        sc._verify_header(text, result)
         assert f"#define SC_UUID_COUNT {result.uuid_count}" in text
         assert re.search(r"#define KEY_TEXT_LEN 16\b", text)
         assert re.search(r"#define KEY_RDATA_LEN 16\b", text)
@@ -129,8 +123,8 @@ def case_aes_python_raw():
 
         result = sc.emit_payload(inp, "python", tmp / "out.py", "aes256")
         ns = _exec_python_module(tmp / "out.py")
-        assert ns["PAYLOAD"] == result.ciphertext
-        assert ns["PAYLOAD_LEN"] == len(result.ciphertext)
+        assert ns["SC_PAYLOAD"] == result.ciphertext
+        assert ns["SC_PAYLOAD_LEN"] == len(result.ciphertext)
         assert ns["KEY_TEXT"] + bytes(
             a ^ b for a, b in zip(ns["KEY_TEXT"], ns["KEY_RDATA"])) == result.key
         assert ns["SC_IV"] == result.iv
@@ -156,26 +150,25 @@ def case_aes_python_raw():
 # 4. xor + uuid: zero-pad math, unpack + decrypt roundtrip
 def case_xor_uuid():
     sc_bytes = secrets.token_bytes(713)  # 713 % 16 == 9 -> pads to 720
-    key = b"sup3rSecret"
     tmp = _tmpdir()
     try:
         inp = _write(tmp, "sc.bin", sc_bytes)
-        result = sc.build_payload(inp, "xor", key=key, obfuscate="uuid")
+        result = sc.build_payload(inp, "xor", obfuscate="uuid")
         assert len(result.ciphertext) == 713
         assert result.uuid_count == math.ceil(713 / 16) == len(result.uuids)
 
         header = sc.emit_c_header(result)
-        sc.verify_header(header, result)
+        sc._verify_header(header, result)
         assert "#define SC_PAYLOAD_LEN 713" in header
 
-        blob = b"".join(sc.unpack_uuid(u) for u in result.uuids)
+        blob = b"".join(sc._unpack_uuid(u) for u in result.uuids)
         assert len(blob) == 720
         padlen = 720 - 713
         assert blob[713:] == b"\x90" * padlen  # NOP padding, not zeros
-        plain = sc.xor_encrypt(blob, key)
+        plain = sc.xor_encrypt(blob, result.key)
         assert plain[:713] == result.plaintext == sc_bytes
 
-        # keys always generated: no key -> 32-byte per-build key, roundtrips
+        # key always generated: 32-byte per-build key, roundtrips
         gen = sc.build_payload(inp, "xor")
         assert len(gen.key) == 32
         assert sc.xor_encrypt(gen.ciphertext, gen.key) == gen.plaintext
@@ -189,18 +182,17 @@ def case_prologue_paths():
         print(f"[~] case_prologue_paths: {AS_BIN} not on PATH — skipped")
         return
     sc_bytes = secrets.token_bytes(200)
-    key = secrets.token_bytes(32)
     tmp = _tmpdir()
     try:
         inp = _write(tmp, "sc.bin", sc_bytes)
-        stub = sc.assemble_source(PROLOGUE_S)
+        stub = sc._assemble_source(PROLOGUE_S)
         assert stub
 
         s_path = _write(tmp, "stub.S", PROLOGUE_S.encode())
         bin_path = _write(tmp, "stub.bin", stub)
 
-        r2 = sc.build_payload(inp, "aes256", key=key, prologue=s_path)
-        r3 = sc.build_payload(inp, "aes256", key=key, prologue=bin_path)
+        r2 = sc.build_payload(inp, "aes256", prologue=s_path)
+        r3 = sc.build_payload(inp, "aes256", prologue=bin_path)
         assert r2.prologue == r3.prologue == stub
 
         h2, h3 = (sc.emit_c_header(r) for r in (r2, r3))
@@ -208,12 +200,12 @@ def case_prologue_paths():
 
         # binary-detect: NUL byte -> used as-is
         weird = _write(tmp, "weird.bin", b"\x00binary\x01stub")
-        r4 = sc.build_payload(inp, "xor", key=b"kk", prologue=weird)
+        r4 = sc.build_payload(inp, "xor", prologue=weird)
         assert r4.prologue == b"\x00binary\x01stub"
 
         # non-UTF-8 binary without NUL -> used as-is
         latin = _write(tmp, "latin.bin", b"\xff\xfe\x90\x90")
-        r5 = sc.build_payload(inp, "xor", key=b"kk", prologue=latin)
+        r5 = sc.build_payload(inp, "xor", prologue=latin)
         assert r5.prologue == b"\xff\xfe\x90\x90"
     finally:
         shutil.rmtree(tmp)
@@ -238,49 +230,41 @@ def case_error_paths():
         out = tmp / "out.bin"
 
         expect_value_error(
-            lambda: sc.emit_payload(tmp / "missing.bin", "raw", out, "xor", key=b"k"),
+            lambda: sc.emit_payload(tmp / "missing.bin", "raw", out, "xor"),
             "does not exist")
         expect_value_error(
-            lambda: sc.emit_payload(empty, "raw", out, "xor", key=b"k"),
+            lambda: sc.emit_payload(empty, "raw", out, "xor"),
             "empty (0 bytes)")
-        expect_value_error(
-            lambda: sc.build_payload(inp, "xor", key=b""),
-            "Supplied xor key must be non-empty")
-        expect_value_error(
-            lambda: sc.build_payload(inp, "aes256", key=b"short"),
-            "exactly 32 bytes")
         expect_value_error(
             lambda: sc.build_payload(inp, "xor", prologue=".text\\nnop\\n"),
             "got str")
         expect_value_error(
-            lambda: sc.emit_payload(inp, "python", out, "xor", key=b"k",
-                                    obfuscate="uuid"),
+            lambda: sc.emit_payload(inp, "python", out, "xor", obfuscate="uuid"),
             "C mode only")
         expect_value_error(
-            lambda: sc.emit_payload(inp, "raw", out, "xor", key=b"k",
-                                    obfuscate="uuid"),
+            lambda: sc.emit_payload(inp, "raw", out, "xor", obfuscate="uuid"),
             "C mode only")
         expect_value_error(
-            lambda: sc.build_payload(inp, "aes128", key=b"k"),
+            lambda: sc.build_payload(inp, "aes128"),
             "Unknown algorithm")
         expect_value_error(
-            lambda: sc.build_payload(inp, "xor", key=b"k", obfuscate="ipv4"),
+            lambda: sc.build_payload(inp, "xor", obfuscate="ipv4"),
             "Unknown obfuscation")
         expect_value_error(
-            lambda: sc.emit_payload(inp, "raw", inp, "xor", key=b"k"),
+            lambda: sc.emit_payload(inp, "raw", inp, "xor"),
             "cannot be the same file")
         expect_value_error(
-            lambda: sc.emit_payload(inp, "json", out, "xor", key=b"k"),
+            lambda: sc.emit_payload(inp, "json", out, "xor"),
             "Unknown mode")
         expect_value_error(
             lambda: sc.emit_payload(inp, "raw", tmp / "no" / "such" / "out.bin",
-                                    "xor", key=b"k"),
+                                    "xor"),
             "Output directory does not exist")
         expect_value_error(
-            lambda: sc.build_payload(inp, "xor", key=b"k", prologue=empty_pl),
+            lambda: sc.build_payload(inp, "xor", prologue=empty_pl),
             "empty (0 bytes)")
         expect_value_error(
-            lambda: sc.build_payload(inp, "xor", key=b"k", prologue=tmp),
+            lambda: sc.build_payload(inp, "xor", prologue=tmp),
             "could not be read")
     finally:
         shutil.rmtree(tmp)

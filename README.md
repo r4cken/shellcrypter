@@ -61,11 +61,11 @@ Argument order: `-i`, `-p`, `-o`, `-m`, `--algorithm`, `--obfuscate`.
 | `--algorithm` | `xor` (default) or `aes256` |
 | `--obfuscate` | Ciphertext obfuscation (`uuid`); only valid with `--mode c` |
 
-Key policy: keys are always generated per build (`generate_key(32)` for both
-algorithms; the IV is per-build too). The CLI carries no key flags, and keys
-are never passed on argv. With `--mode raw` the key material rides in the
-plaintext `.meta` sidecar next to the ciphertext (see Raw below); with
-`--mode c`/`python` the key ships inside the output.
+Key policy: keys are ALWAYS generated internally per build (`generate_key(32)`
+for both algorithms; the IV is per-build too) — both in the CLI and the API;
+there is no caller-supplied key path at all. With `--mode raw` the key
+material rides in the plaintext `.meta` sidecar next to the ciphertext (see
+Raw below); with `--mode c`/`python` the key ships inside the output.
 
 Exit codes: `0` success, `1` library error (`ValueError`, message on stderr),
 `2` command-line usage error.
@@ -74,7 +74,7 @@ Exit codes: `0` success, `1` library error (`ValueError`, message on stderr),
 
 - **`xor`** — repeating-key XOR across the whole payload. Obfuscation-grade
   only, **not cryptographically secure**. Per-build random 32-byte key
-  (API `key=` still accepted for reproducible builds/tests; must be non-empty).
+  (generated internally; never accepted as input).
 - **`aes256`** — AES-256-CBC with PKCS#7 padding, per-build random 32-byte
   key and 16-byte IV. The key is emitted split into two halves
   (`key_text` + `key_rdata`, recombined as `key_text + (key_text ^ key_rdata)`).
@@ -131,8 +131,8 @@ const unsigned char key_text[] __attribute__((section(".text"))) = { … };
 
 ### Python (`python`)
 
-Python module with byte arrays (`KEY`/`PAYLOAD` for xor,
-`KEY_TEXT`/`KEY_RDATA`/`SC_IV`/`PAYLOAD` for aes256), 16 bytes per line, plus
+Python module with byte arrays (`SC_KEY`/`SC_PAYLOAD` for xor,
+`KEY_TEXT`/`KEY_RDATA`/`SC_IV`/`SC_PAYLOAD` for aes256), 16 bytes per line, plus
 `*_LEN` constants and `SC_PROLOGUE_LEN` when a prologue was prepended.
 
 ### Raw (`raw`)
