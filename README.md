@@ -4,10 +4,10 @@ Importable Python module and CLI that encrypts shellcode payloads and emits
 them as a C header, a Python module, or raw bytes. An optional x86-64
 assembly prologue can be prepended to the payload before encryption.
 
-Pipeline: `shellcode.bin [+] prologue + executable tail → encrypt → obfuscate (C only) → emit`
+Pipeline: `prologue + shellcode.bin + executable tail → encrypt → obfuscate (C only) → emit`
 The plaintext is `prologue + shellcode + executable tail` (NOP sled + `ret`),
 padded to `L = lcm(16, encoding block)` **before** encryption — no PKCS#7
-anywhere; the tail IS the padding and is safe to execute.
+needed; the tail IS the padding and is safe to execute.
 
 ## Requirements
 
